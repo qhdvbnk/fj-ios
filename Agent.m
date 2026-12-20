@@ -12,7 +12,7 @@ static NSURLSessionWebSocketTask *fjTask = nil;
 static BOOL fjReconnectScheduled = NO;
 static dispatch_source_t fjHeartbeat = nil;
 
-@interface FJWebViewController : UIViewController
+@interface FJWebViewController : UIViewController <WKNavigationDelegate>
 @property (nonatomic, strong) WKWebView *webView;
 @end
 
@@ -22,6 +22,7 @@ static dispatch_source_t fjHeartbeat = nil;
     self.view.backgroundColor = [UIColor whiteColor];
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     self.webView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
+    self.webView.navigationDelegate = self;
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:self.webView];
     NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
@@ -32,6 +33,20 @@ static dispatch_source_t fjHeartbeat = nil;
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.webView.frame = self.view.bounds;
+}
+- (void)showLoadError:(NSError *)error {
+    NSString *msg = error.localizedDescription ?: @"未知错误";
+    NSString *html = [NSString stringWithFormat:
+        @"<html><body style='font-family:-apple-system;padding:28px;line-height:1.6'>"
+         "<h2>页面加载失败</h2><p>%@</p><p style='word-break:break-all;color:#666'>%@</p>"
+         "</body></html>", msg, FJ_HOME_URL];
+    [self.webView loadHTMLString:html baseURL:nil];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self showLoadError:error];
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self showLoadError:error];
 }
 @end
 
