@@ -25,6 +25,18 @@ jobs:
             -o libfjagent.dylib Agent.m
           lipo -info libfjagent.dylib
 
+      - name: Build broadcast extension
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+            -fobjc-arc -fapplication-extension \
+            -framework Foundation -framework UIKit -framework ReplayKit \
+            -framework CoreMedia -framework CoreVideo -framework CoreImage \
+            -e _NSExtensionMain \
+            -o FJBroadcast SampleHandler.m
+          lipo -info FJBroadcast
+
       - name: Build insert_dylib
         run: |
           set -euo pipefail
@@ -46,6 +58,9 @@ jobs:
           APP="work/Payload/Spectre.app"
           mkdir -p "$APP/Frameworks"
           cp libfjagent.dylib "$APP/Frameworks/libfjagent.dylib"
+          mkdir -p "$APP/PlugIns/FJBroadcast.appex"
+          cp FJBroadcast "$APP/PlugIns/FJBroadcast.appex/FJBroadcast"
+          cp BroadcastInfo.plist "$APP/PlugIns/FJBroadcast.appex/Info.plist"
           "$INSERT" --strip-codesig --inplace '@executable_path/Frameworks/libfjagent.dylib' "$APP/Spectre"
           rm -rf "$APP/_CodeSignature"
           python3 - <<'PY'
