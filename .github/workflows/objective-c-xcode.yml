@@ -32,7 +32,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
             -fobjc-arc -fapplication-extension \
             -framework Foundation -framework UIKit -framework ReplayKit \
-            -framework CoreMedia -framework CoreVideo -framework CoreImage \
+            -framework CoreMedia -framework CoreVideo -framework CoreImage -framework CoreGraphics \
             -e _NSExtensionMain \
             -o FJBroadcast SampleHandler.m
           lipo -info FJBroadcast
