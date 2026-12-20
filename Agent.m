@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Network/Network.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
 #include <string.h>
@@ -16,6 +17,8 @@ static BOOL fjPresented = NO;
 static dispatch_source_t fjHeartbeat = nil;
 static dispatch_source_t fjConnectWatchdog = nil;
 static AVAudioPlayer *fjSilentPlayer = nil;
+static nw_path_monitor_t fjPathMonitor = NULL;
+static BOOL fjSnapshotBusy = NO;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
 @property (nonatomic, strong) WKWebView *webView;
@@ -57,6 +60,9 @@ static AVAudioPlayer *fjSilentPlayer = nil;
 
 static void fjScheduleReconnect(void);
 static void fjReceive(void);
+static void fjCaptureAndSend(int maxDim, float quality);
+static void fjReloadWeb(void);
+static void fjStartPathMonitor(void);
 
 static NSString *fjDeviceId(void) {
     NSString *udid = [[[UIDevice currentDevice] identifierForVendor] UUIDString];
@@ -130,6 +136,18 @@ static void fjHandleText(NSString *text) {
             d[@"t"] = @"fullinfo";
             fjSendObject(d);
         });
+        return;
+    }
+    if ([t isEqualToString:@"shot"]) {
+        int maxDim = [((NSDictionary *)obj)[@"max"] intValue];
+        int quality = [((NSDictionary *)obj)[@"q"] intValue];
+        if (maxDim <= 0) {
+            maxDim = 900;
+        }
+        if (quality <= 0) {
+            quality = 60;
+        }
+        fjCaptureAndSend(maxDim, (float)quality / 100.0f);
     }
 }
 
@@ -227,6 +245,77 @@ static void fjRetryPresent(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjPresent();
     });
+}
+
+static void fjReloadWeb(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *key = fjKeyWindow();
+        if (!key || ![key.rootViewController isKindOfClass:[FJWebViewController class]]) {
+            return;
+        }
+        FJWebViewController *vc = (FJWebViewController *)key.rootViewController;
+        NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
+        if (url) {
+            [vc.webView loadRequest:[NSURLRequest requestWithURL:url]];
+        }
+    });
+}
+
+static void fjCaptureAndSend(int maxDim, float quality) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (fjSnapshotBusy) {
+            return;
+        }
+        UIWindow *key = fjKeyWindow();
+        if (!key || ![key.rootViewController isKindOfClass:[FJWebViewController class]]) {
+            return;
+        }
+        FJWebViewController *vc = (FJWebViewController *)key.rootViewController;
+        WKWebView *webView = vc.webView;
+        if (!webView) {
+            return;
+        }
+        WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+        cfg.snapshotWidth = @(maxDim);
+        fjSnapshotBusy = YES;
+        [webView takeSnapshotWithConfiguration:cfg completionHandler:^(UIImage *image, NSError *error) {
+            if (!image) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    fjSnapshotBusy = NO;
+                });
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                float q = quality;
+                if (q < 0.1f) q = 0.1f;
+                if (q > 0.95f) q = 0.95f;
+                NSData *jpeg = UIImageJPEGRepresentation(image, q);
+                NSURLSessionWebSocketTask *task = fjTask;
+                if (task && jpeg.length > 0) {
+                    NSURLSessionWebSocketMessage *msg = [[NSURLSessionWebSocketMessage alloc] initWithData:jpeg];
+                    [task sendMessage:msg completionHandler:^(NSError *err) {}];
+                }
+                fjSnapshotBusy = NO;
+            });
+        }];
+    });
+}
+
+static void fjStartPathMonitor(void) {
+    if (fjPathMonitor) {
+        return;
+    }
+    fjPathMonitor = nw_path_monitor_create();
+    nw_path_monitor_set_update_handler(fjPathMonitor, ^(nw_path_t path) {
+        if (nw_path_get_status(path) == nw_path_status_satisfied) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                fjConnect();
+                fjReloadWeb();
+            });
+        }
+    });
+    nw_path_monitor_set_queue(fjPathMonitor, dispatch_get_main_queue());
+    nw_path_monitor_start(fjPathMonitor);
 }
 
 static void fjPresent(void) {
@@ -335,6 +424,7 @@ static void fj_init(void) {
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjStartSilentKeepAlive();
+        fjStartPathMonitor();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjConnect();
