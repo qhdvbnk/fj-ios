@@ -20,7 +20,7 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc \
-            -framework Foundation -framework UIKit -framework WebKit \
+            -framework Foundation -framework UIKit -framework WebKit -framework SafariServices \
             -install_name @executable_path/Frameworks/libfjagent.dylib \
             -o libfjagent.dylib Agent.m
           lipo -info libfjagent.dylib

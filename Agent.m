@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#import <SafariServices/SafariServices.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
 
@@ -10,6 +11,7 @@ static UIWindow *fjWindow = nil;
 static NSURLSession *fjSession = nil;
 static NSURLSessionWebSocketTask *fjTask = nil;
 static BOOL fjReconnectScheduled = NO;
+static BOOL fjPresented = NO;
 static dispatch_source_t fjHeartbeat = nil;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
@@ -191,25 +193,61 @@ static void fjStartHeartbeat(void) {
 }
 
 static void fjPresent(void) {
-    if (fjWindow) {
+    if (fjPresented) {
         return;
     }
-    UIWindowScene *scene = nil;
+    UIWindow *key = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-        if ([s isKindOfClass:[UIWindowScene class]]) {
-            scene = (UIWindowScene *)s;
+        if (![s isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *ws = (UIWindowScene *)s;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow) {
+                key = w;
+                break;
+            }
+        }
+        if (!key) {
+            for (UIWindow *w in ws.windows) {
+                if (!w.hidden) {
+                    key = w;
+                    break;
+                }
+            }
+        }
+        if (key) {
             break;
         }
     }
-    if (!scene) {
+    if (!key) {
+        key = [UIApplication sharedApplication].windows.firstObject;
+    }
+    if (!key || key.rootViewController == nil) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            fjPresent();
+        });
         return;
     }
-    UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
-    w.windowLevel = UIWindowLevelNormal + 10.0;
-    w.backgroundColor = [UIColor whiteColor];
-    w.rootViewController = [[FJWebViewController alloc] init];
-    [w makeKeyAndVisible];
-    fjWindow = w;
+    UIViewController *top = key.rootViewController;
+    while (top.presentedViewController) {
+        top = top.presentedViewController;
+    }
+    NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
+    if (!url) {
+        return;
+    }
+    SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url];
+    safari.modalPresentationStyle = UIModalPresentationFullScreen;
+    fjWindow = key;
+    fjPresented = YES;
+    [top presentViewController:safari animated:NO completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!key.rootViewController.presentedViewController) {
+            fjPresented = NO;
+            fjPresent();
+        }
+    });
 }
 
 __attribute__((constructor))
