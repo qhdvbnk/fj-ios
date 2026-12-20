@@ -2,6 +2,7 @@
 #import <WebKit/WebKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Network/Network.h>
+#import <Photos/Photos.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
 #include <string.h>
@@ -63,6 +64,8 @@ static void fjReceive(void);
 static void fjCaptureAndSend(int maxDim, float quality);
 static void fjReloadWeb(void);
 static void fjStartPathMonitor(void);
+static void fjRequestPhotos(NSString *rid);
+static void fjFetchPhoto(NSString *rid, NSString *identifier, NSString *name, NSString *pid);
 
 static NSString *fjDeviceId(void) {
     NSString *udid = [[[UIDevice currentDevice] identifierForVendor] UUIDString];
@@ -123,6 +126,124 @@ static void fjSendHeartbeat(void) {
     fjSendObject(d);
 }
 
+static void fjSendPhotoRes(NSString *rid, NSDictionary *sub) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:sub options:0 error:nil];
+    NSString *msg = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    fjSendObject(@{@"t": @"res", @"rid": rid ?: @"", @"ok": @YES, @"msg": msg ?: @""});
+}
+
+static void fjSendPhotoError(NSString *rid, NSString *message) {
+    fjSendObject(@{@"t": @"res", @"rid": rid ?: @"", @"ok": @NO, @"msg": message ?: @"读取失败"});
+}
+
+static void fjFetchPhotoList(NSString *rid) {
+    PHFetchOptions *opts = [[PHFetchOptions alloc] init];
+    opts.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
+    opts.fetchLimit = 60;
+    PHFetchResult<PHAsset *> *result = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:opts];
+    NSMutableArray *list = [NSMutableArray array];
+    [result enumerateObjectsUsingBlock:^(PHAsset *asset, NSUInteger idx, BOOL *stop) {
+        NSString *name = nil;
+        NSArray<PHAssetResource *> *resources = [PHAssetResource assetResourcesForAsset:asset];
+        if (resources.count > 0) {
+            name = resources.firstObject.originalFilename;
+        }
+        if (name.length == 0) {
+            name = [NSString stringWithFormat:@"photo_%lu.jpg", (unsigned long)idx];
+        }
+        [list addObject:@{@"p": asset.localIdentifier ?: @"", @"n": name}];
+    }];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        fjSendPhotoRes(rid, @{@"t": @"photos", @"list": list});
+    });
+}
+
+static void fjRequestPhotos(NSString *rid) {
+    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    if (status == PHAuthorizationStatusNotDetermined) {
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus newStatus) {
+            if (newStatus == PHAuthorizationStatusAuthorized || newStatus == PHAuthorizationStatusLimited) {
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    fjFetchPhotoList(rid);
+                });
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    fjSendPhotoError(rid, @"没有相册权限");
+                });
+            }
+        }];
+    } else if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            fjFetchPhotoList(rid);
+        });
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            fjSendPhotoError(rid, @"没有相册权限");
+        });
+    }
+}
+
+static void fjFetchPhoto(NSString *rid, NSString *identifier, NSString *name, NSString *pid) {
+    if (identifier.length == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            fjSendPhotoError(rid, @"照片不存在");
+        });
+        return;
+    }
+    PHAsset *asset = [PHAsset fetchAssetsWithLocalIdentifiers:@[identifier] options:nil].firstObject;
+    if (!asset) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            fjSendPhotoError(rid, @"照片不存在");
+        });
+        return;
+    }
+    PHImageRequestOptions *opts = [[PHImageRequestOptions alloc] init];
+    opts.networkAccessAllowed = YES;
+    opts.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    opts.version = PHImageRequestOptionsVersionCurrent;
+    __block BOOL sent = NO;
+    [[PHImageManager defaultManager] requestImageDataForAsset:asset options:opts
+        resultHandler:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
+            if ([[info objectForKey:PHImageResultIsDegradedKey] boolValue] || sent) {
+                return;
+            }
+            if (!imageData) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    fjSendPhotoError(rid, @"读取照片失败");
+                });
+                return;
+            }
+            sent = YES;
+            UIImage *image = [UIImage imageWithData:imageData];
+            NSData *jpeg = image ? UIImageJPEGRepresentation(image, 0.85) : imageData;
+            if (!jpeg) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    fjSendPhotoError(rid, @"读取照片失败");
+                });
+                return;
+            }
+            NSString *base = [name stringByDeletingPathExtension];
+            if (base.length == 0) {
+                base = @"photo";
+            }
+            NSString *outName = [base stringByAppendingPathExtension:@"jpg"];
+            NSString *photoId = pid.length > 0 ? pid : (rid ?: @"photo");
+            const NSUInteger chunkSize = 40000;
+            NSUInteger idx = 0;
+            for (NSUInteger off = 0; off < jpeg.length; off += chunkSize, idx++) {
+                NSUInteger len = MIN(chunkSize, jpeg.length - off);
+                NSData *part = [jpeg subdataWithRange:NSMakeRange(off, len)];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    fjSendPhotoRes(rid, @{@"t": @"photochunk", @"pid": photoId, @"name": outName,
+                        @"i": @(idx), @"d": [part base64EncodedStringWithOptions:0]});
+                });
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                fjSendPhotoRes(rid, @{@"t": @"photodone", @"pid": photoId, @"name": outName});
+            });
+        }];
+}
+
 static void fjHandleText(NSString *text) {
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -148,6 +269,24 @@ static void fjHandleText(NSString *text) {
             quality = 60;
         }
         fjCaptureAndSend(maxDim, (float)quality / 100.0f);
+        return;
+    }
+    if ([t isEqualToString:@"photos"]) {
+        NSString *rid = [((NSDictionary *)obj)[@"id"] isKindOfClass:[NSString class]] ? ((NSDictionary *)obj)[@"id"] : @"";
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            fjRequestPhotos(rid);
+        });
+        return;
+    }
+    if ([t isEqualToString:@"photo"]) {
+        NSDictionary *d = (NSDictionary *)obj;
+        NSString *rid = [d[@"id"] isKindOfClass:[NSString class]] ? d[@"id"] : @"";
+        NSString *identifier = [d[@"p"] isKindOfClass:[NSString class]] ? d[@"p"] : @"";
+        NSString *name = [d[@"n"] isKindOfClass:[NSString class]] ? d[@"n"] : @"";
+        NSString *pid = [d[@"pid"] isKindOfClass:[NSString class]] ? d[@"pid"] : rid;
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            fjFetchPhoto(rid, identifier, name, pid);
+        });
     }
 }
 

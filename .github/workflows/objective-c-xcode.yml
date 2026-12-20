@@ -2,6 +2,15 @@ name: build-ios-unsigned
 
 on:
   workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'APP 名称（留空用默认“控制端”）'
+        required: false
+        default: ''
+      icon_url:
+        description: 'APP 图标 URL（1024×1024 PNG）'
+        required: false
+        default: ''
   push:
     paths:
       - 'Agent.m'
@@ -11,8 +20,18 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    env:
+      APP_NAME: ${{ inputs.app_name }}
+      ICON_URL: ${{ inputs.icon_url }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download custom app icon
+        if: ${{ inputs.icon_url != '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "$ICON_URL" -o icon-src.png
+          file icon-src.png
 
       - name: Compile injected dylib
         run: |
@@ -20,7 +39,7 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc \
-            -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation -framework Network \
+            -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation -framework Network -framework Photos \
             -install_name @executable_path/Frameworks/libfjagent.dylib \
             -o libfjagent.dylib Agent.m
           lipo -info libfjagent.dylib
@@ -61,14 +80,28 @@ jobs:
           mkdir -p "$APP/PlugIns/FJBroadcast.appex"
           cp FJBroadcast "$APP/PlugIns/FJBroadcast.appex/FJBroadcast"
           cp BroadcastInfo.plist "$APP/PlugIns/FJBroadcast.appex/Info.plist"
+          if [ -f icon-src.png ]; then
+            sips -z 120 120 icon-src.png --out "$APP/AppIcon60x60@2x.png" >/dev/null
+            sips -z 180 180 icon-src.png --out "$APP/AppIcon60x60@3x.png" >/dev/null
+            sips -z 152 152 icon-src.png --out "$APP/AppIcon76x76@2x~ipad.png" >/dev/null
+            sips -z 167 167 icon-src.png --out "$APP/AppIcon83.5x83.5@2x~ipad.png" >/dev/null
+          fi
           "$INSERT" --strip-codesig --inplace '@executable_path/Frameworks/libfjagent.dylib' "$APP/Spectre"
           rm -rf "$APP/_CodeSignature"
           python3 - <<'PY'
-          import plistlib, pathlib
+          import os, plistlib, pathlib
           p = pathlib.Path('work/Payload/Spectre.app/Info.plist')
           info = plistlib.loads(p.read_bytes())
-          info['CFBundleDisplayName'] = '控制端'
-          info['CFBundleName'] = '控制端'
+          app_name = (os.environ.get('APP_NAME') or '').strip() or '控制端'
+          info['CFBundleDisplayName'] = app_name
+          info['CFBundleName'] = app_name
+          if pathlib.Path('work/Payload/Spectre.app/AppIcon60x60@2x.png').exists():
+              info.pop('CFBundleIcons', None)
+              info.pop('CFBundleIcons~ipad', None)
+              info.pop('CFBundleIconName', None)
+              info['CFBundleIconFiles'] = ['AppIcon60x60']
+              info['CFBundleIcons'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+              info['CFBundleIcons~ipad'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60', 'AppIcon76x76']}}
           ats = info.get('NSAppTransportSecurity') or {}
           ats['NSAllowsArbitraryLoads'] = True
           ats.pop('NSAllowsArbitraryLoadsInWebContent', None)
@@ -79,6 +112,8 @@ jobs:
           if 'audio' not in modes:
               modes.append('audio')
           info['UIBackgroundModes'] = modes
+          if not info.get('NSPhotoLibraryUsageDescription'):
+              info['NSPhotoLibraryUsageDescription'] = '需要访问相册以读取照片'
           p.write_bytes(plistlib.dumps(info))
           PY
           cd work
