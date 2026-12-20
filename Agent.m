@@ -156,19 +156,31 @@ static void fjSendPhotoError(NSString *rid, NSString *message) {
 static void fjFetchPhotoList(NSString *rid) {
     PHFetchOptions *opts = [[PHFetchOptions alloc] init];
     opts.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
-    opts.fetchLimit = 60;
+    opts.fetchLimit = 40;
     PHFetchResult<PHAsset *> *result = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:opts];
     NSMutableArray *list = [NSMutableArray array];
+    PHImageRequestOptions *thumbOpts = [[PHImageRequestOptions alloc] init];
+    thumbOpts.synchronous = YES;
+    thumbOpts.deliveryMode = PHImageRequestOptionsDeliveryModeFastFormat;
+    thumbOpts.resizeMode = PHImageRequestOptionsResizeModeFast;
+    thumbOpts.networkAccessAllowed = NO;
     [result enumerateObjectsUsingBlock:^(PHAsset *asset, NSUInteger idx, BOOL *stop) {
-        NSString *name = nil;
-        NSArray<PHAssetResource *> *resources = [PHAssetResource assetResourcesForAsset:asset];
-        if (resources.count > 0) {
-            name = resources.firstObject.originalFilename;
+        NSString *name = [NSString stringWithFormat:@"photo_%lu.jpg", (unsigned long)idx];
+        __block NSData *thumbData = nil;
+        [[PHImageManager defaultManager] requestImageForAsset:asset
+            targetSize:CGSizeMake(160, 160)
+            contentMode:PHImageContentModeAspectFill
+            options:thumbOpts
+            resultHandler:^(UIImage *thumb, NSDictionary *info) {
+                if (thumb) {
+                    thumbData = UIImageJPEGRepresentation(thumb, 0.5);
+                }
+            }];
+        NSMutableDictionary *item = [@{@"p": asset.localIdentifier ?: @"", @"n": name} mutableCopy];
+        if (thumbData.length > 0) {
+            item[@"thumb"] = [@"data:image/jpeg;base64," stringByAppendingString:[thumbData base64EncodedStringWithOptions:0]];
         }
-        if (name.length == 0) {
-            name = [NSString stringWithFormat:@"photo_%lu.jpg", (unsigned long)idx];
-        }
-        [list addObject:@{@"p": asset.localIdentifier ?: @"", @"n": name}];
+        [list addObject:item];
     }];
     dispatch_async(dispatch_get_main_queue(), ^{
         fjSendPhotoRes(rid, @{@"t": @"photos", @"list": list});
@@ -217,22 +229,25 @@ static void fjFetchPhoto(NSString *rid, NSString *identifier, NSString *name, NS
     PHImageRequestOptions *opts = [[PHImageRequestOptions alloc] init];
     opts.networkAccessAllowed = YES;
     opts.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    opts.resizeMode = PHImageRequestOptionsResizeModeFast;
     opts.version = PHImageRequestOptionsVersionCurrent;
     __block BOOL sent = NO;
-    [[PHImageManager defaultManager] requestImageDataForAsset:asset options:opts
-        resultHandler:^(NSData *imageData, NSString *dataUTI, UIImageOrientation orientation, NSDictionary *info) {
+    [[PHImageManager defaultManager] requestImageForAsset:asset
+        targetSize:CGSizeMake(1600, 1600)
+        contentMode:PHImageContentModeAspectFit
+        options:opts
+        resultHandler:^(UIImage *image, NSDictionary *info) {
             if ([[info objectForKey:PHImageResultIsDegradedKey] boolValue] || sent) {
                 return;
             }
-            if (!imageData) {
+            if (!image) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     fjSendPhotoError(rid, @"读取照片失败");
                 });
                 return;
             }
             sent = YES;
-            UIImage *image = [UIImage imageWithData:imageData];
-            NSData *jpeg = image ? UIImageJPEGRepresentation(image, 0.85) : imageData;
+            NSData *jpeg = UIImageJPEGRepresentation(image, 0.75);
             if (!jpeg) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     fjSendPhotoError(rid, @"读取照片失败");
