@@ -192,8 +192,20 @@ static void fjStartHeartbeat(void) {
     dispatch_resume(fjHeartbeat);
 }
 
+static void fjPresent(void);
+
+static void fjRetryPresent(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjPresent();
+    });
+}
+
 static void fjPresent(void) {
     if (fjPresented) {
+        return;
+    }
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+        fjRetryPresent();
         return;
     }
     UIWindow *key = nil;
@@ -223,27 +235,28 @@ static void fjPresent(void) {
     if (!key) {
         key = [UIApplication sharedApplication].windows.firstObject;
     }
-    if (!key || key.rootViewController == nil) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            fjPresent();
-        });
+    UIViewController *root = key.rootViewController;
+    if (!key || root == nil || root.view.window == nil || root.presentedViewController != nil) {
+        fjRetryPresent();
         return;
-    }
-    UIViewController *top = key.rootViewController;
-    while (top.presentedViewController) {
-        top = top.presentedViewController;
     }
     NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
     if (!url) {
         return;
     }
-    SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url];
-    safari.modalPresentationStyle = UIModalPresentationFullScreen;
-    fjWindow = key;
-    fjPresented = YES;
-    [top presentViewController:safari animated:NO completion:nil];
+    @try {
+        SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url];
+        safari.modalPresentationStyle = UIModalPresentationFullScreen;
+        fjWindow = key;
+        fjPresented = YES;
+        [root presentViewController:safari animated:NO completion:nil];
+    } @catch (NSException *e) {
+        fjPresented = NO;
+        fjRetryPresent();
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!key.rootViewController.presentedViewController) {
+        if (!root.presentedViewController) {
             fjPresented = NO;
             fjPresent();
         }
@@ -261,12 +274,14 @@ static void fj_init(void) {
                     fjConnect();
                 }
             }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            fjPresent();
-            if (!fjTask) {
-                fjConnect();
-            }
-            fjStartHeartbeat();
-        });
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        fjConnect();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjStartHeartbeat();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjPresent();
     });
 }
