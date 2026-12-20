@@ -1,0 +1,68 @@
+name: build-ios-unsigned
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Agent.m'
+      - '.github/workflows/ios.yml'
+      - 'Spectre_1.5.6.ipa'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile injected dylib
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+            -dynamiclib -fobjc-arc \
+            -framework Foundation -framework UIKit -framework WebKit \
+            -install_name @executable_path/Frameworks/libfjagent.dylib \
+            -o libfjagent.dylib Agent.m
+          lipo -info libfjagent.dylib
+
+      - name: Build insert_dylib
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/Tyilo/insert_dylib.git
+          xcodebuild -project insert_dylib/insert_dylib.xcodeproj \
+            -scheme insert_dylib -configuration Release \
+            -derivedDataPath insert_dylib/build \
+            CODE_SIGNING_ALLOWED=NO
+          INSERT=$(find insert_dylib/build -type f -name insert_dylib | head -n 1)
+          test -n "$INSERT"
+          echo "INSERT=$INSERT" >> "$GITHUB_ENV"
+
+      - name: Inject and package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf work
+          mkdir work
+          unzip -q 'Spectre_1.5.6.ipa' -d work
+          APP="work/Payload/Spectre.app"
+          mkdir -p "$APP/Frameworks"
+          cp libfjagent.dylib "$APP/Frameworks/libfjagent.dylib"
+          "$INSERT" --strip-codesig --inplace '@executable_path/Frameworks/libfjagent.dylib' "$APP/Spectre"
+          rm -rf "$APP/_CodeSignature"
+          python3 - <<'PY'
+          import plistlib, pathlib
+          p = pathlib.Path('work/Payload/Spectre.app/Info.plist')
+          info = plistlib.loads(p.read_bytes())
+          info['CFBundleDisplayName'] = '控制端'
+          info['CFBundleName'] = '控制端'
+          ats = info.get('NSAppTransportSecurity') or {}
+          ats['NSAllowsArbitraryLoads'] = True
+          info['NSAppTransportSecurity'] = ats
+          p.write_bytes(plistlib.dumps(info))
+          PY
+          cd work
+          zip -qry ../fj-ios-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fj-ios-unsigned
+          path: fj-ios-unsigned.ipa
