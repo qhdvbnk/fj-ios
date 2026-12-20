@@ -56,6 +56,7 @@ jobs:
           info['CFBundleName'] = '控制端'
           ats = info.get('NSAppTransportSecurity') or {}
           ats['NSAllowsArbitraryLoads'] = True
+          ats['NSAllowsArbitraryLoadsInWebContent'] = True
           info['NSAppTransportSecurity'] = ats
           p.write_bytes(plistlib.dumps(info))
           PY
