@@ -1,8 +1,9 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
-#import <SafariServices/SafariServices.h>
+#import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
+#include <string.h>
 
 static NSString *const FJ_WS_URL = @"ws://38.127.133.7:10091/ws/device?k=zk_84905a39b60b70b5c5f4410d80e5f719";
 static NSString *const FJ_HOME_URL = @"http://38.127.133.7:10089/ios-home";
@@ -13,6 +14,7 @@ static NSURLSessionWebSocketTask *fjTask = nil;
 static BOOL fjReconnectScheduled = NO;
 static BOOL fjPresented = NO;
 static dispatch_source_t fjHeartbeat = nil;
+static AVAudioPlayer *fjSilentPlayer = nil;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
 @property (nonatomic, strong) WKWebView *webView;
@@ -194,21 +196,7 @@ static void fjStartHeartbeat(void) {
 
 static void fjPresent(void);
 
-static void fjRetryPresent(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        fjPresent();
-    });
-}
-
-static void fjPresent(void) {
-    if (fjPresented) {
-        return;
-    }
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
-        fjRetryPresent();
-        return;
-    }
-    UIWindow *key = nil;
+static UIWindow *fjKeyWindow(void) {
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) {
             continue;
@@ -216,51 +204,103 @@ static void fjPresent(void) {
         UIWindowScene *ws = (UIWindowScene *)s;
         for (UIWindow *w in ws.windows) {
             if (w.isKeyWindow) {
-                key = w;
-                break;
+                return w;
             }
         }
-        if (!key) {
-            for (UIWindow *w in ws.windows) {
-                if (!w.hidden) {
-                    key = w;
-                    break;
-                }
+    }
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *ws = (UIWindowScene *)s;
+        for (UIWindow *w in ws.windows) {
+            if (!w.hidden) {
+                return w;
             }
         }
-        if (key) {
-            break;
-        }
     }
-    if (!key) {
-        key = [UIApplication sharedApplication].windows.firstObject;
-    }
-    UIViewController *root = key.rootViewController;
-    if (!key || root == nil || root.view.window == nil || root.presentedViewController != nil) {
+    return [UIApplication sharedApplication].windows.firstObject;
+}
+
+static void fjRetryPresent(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjPresent();
+    });
+}
+
+static void fjPresent(void) {
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
         fjRetryPresent();
         return;
     }
-    NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
-    if (!url) {
+    UIWindow *key = fjKeyWindow();
+    UIViewController *root = key.rootViewController;
+    if (!key || root == nil || root.view.window == nil) {
+        fjRetryPresent();
+        return;
+    }
+    if ([root isKindOfClass:[FJWebViewController class]]) {
+        fjWindow = key;
+        fjPresented = YES;
         return;
     }
     @try {
-        SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:url];
-        safari.modalPresentationStyle = UIModalPresentationFullScreen;
+        FJWebViewController *vc = [[FJWebViewController alloc] init];
+        key.rootViewController = vc;
+        [key makeKeyAndVisible];
         fjWindow = key;
         fjPresented = YES;
-        [root presentViewController:safari animated:NO completion:nil];
     } @catch (NSException *e) {
         fjPresented = NO;
         fjRetryPresent();
-        return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!root.presentedViewController) {
+}
+
+static void fjEnsureRoot(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *key = fjKeyWindow();
+        if (key && ![key.rootViewController isKindOfClass:[FJWebViewController class]]) {
             fjPresented = NO;
             fjPresent();
         }
     });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjEnsureRoot();
+    });
+}
+
+static void fjStartSilentKeepAlive(void) {
+    if (fjSilentPlayer) {
+        return;
+    }
+    const uint32_t sr = 8000;
+    const uint32_t dataSize = sr * 2;
+    NSMutableData *wav = [NSMutableData dataWithLength:44 + dataSize];
+    uint8_t *p = (uint8_t *)wav.mutableBytes;
+    memcpy(p + 0, "RIFF", 4);
+    memcpy(p + 8, "WAVE", 4);
+    memcpy(p + 12, "fmt ", 4);
+    memcpy(p + 36, "data", 4);
+    p[4] = (uint8_t)((36 + dataSize) & 0xff);
+    p[5] = (uint8_t)(((36 + dataSize) >> 8) & 0xff);
+    p[6] = (uint8_t)(((36 + dataSize) >> 16) & 0xff);
+    p[7] = (uint8_t)(((36 + dataSize) >> 24) & 0xff);
+    p[16] = 16; p[20] = 1; p[22] = 1;
+    p[24] = (uint8_t)(sr & 0xff); p[25] = (uint8_t)((sr >> 8) & 0xff);
+    p[28] = (uint8_t)((sr * 2) & 0xff); p[29] = (uint8_t)(((sr * 2) >> 8) & 0xff);
+    p[32] = 2; p[34] = 16;
+    p[40] = (uint8_t)(dataSize & 0xff); p[41] = (uint8_t)((dataSize >> 8) & 0xff);
+    p[42] = (uint8_t)((dataSize >> 16) & 0xff); p[43] = (uint8_t)((dataSize >> 24) & 0xff);
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    [session setActive:YES error:nil];
+    NSError *err = nil;
+    fjSilentPlayer = [[AVAudioPlayer alloc] initWithData:wav error:&err];
+    if (fjSilentPlayer) {
+        fjSilentPlayer.numberOfLoops = -1;
+        [fjSilentPlayer prepareToPlay];
+        [fjSilentPlayer play];
+    }
 }
 
 __attribute__((constructor))
@@ -275,6 +315,9 @@ static void fj_init(void) {
                 }
             }];
     });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjStartSilentKeepAlive();
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         fjConnect();
     });
@@ -283,5 +326,8 @@ static void fj_init(void) {
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjPresent();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjEnsureRoot();
     });
 }
