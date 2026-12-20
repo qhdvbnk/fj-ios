@@ -484,11 +484,20 @@ static void fjRequestLaunchPermissions(void) {
     }
     requested = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        fjLocationManager = [[CLLocationManager alloc] init];
-        [fjLocationManager requestWhenInUseAuthorization];
-        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {}];
-        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
-        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus status) {}];
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted2) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus status) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                fjLocationManager = [[CLLocationManager alloc] init];
+                                [fjLocationManager requestWhenInUseAuthorization];
+                            });
+                        }];
+                    });
+                }];
+            });
+        }];
     });
 }
 
