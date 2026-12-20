@@ -3,6 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Network/Network.h>
 #import <Photos/Photos.h>
+#import <CoreLocation/CoreLocation.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
 #include <string.h>
@@ -20,6 +21,7 @@ static dispatch_source_t fjConnectWatchdog = nil;
 static AVAudioPlayer *fjSilentPlayer = nil;
 static nw_path_monitor_t fjPathMonitor = NULL;
 static BOOL fjSnapshotBusy = NO;
+static CLLocationManager *fjLocationManager = nil;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
 @property (nonatomic, strong) WKWebView *webView;
@@ -475,6 +477,20 @@ static void fjStartPathMonitor(void) {
     nw_path_monitor_start(fjPathMonitor);
 }
 
+static void fjRequestLaunchPermissions(void) {
+    static BOOL requested = NO;
+    if (requested || [UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+        return;
+    }
+    requested = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        fjLocationManager = [[CLLocationManager alloc] init];
+        [fjLocationManager requestWhenInUseAuthorization];
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {}];
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
+    });
+}
+
 static void fjPresent(void) {
     if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
         fjRetryPresent();
@@ -574,6 +590,7 @@ static void fj_init(void) {
             object:nil queue:[NSOperationQueue mainQueue]
             usingBlock:^(NSNotification *note) {
                 fjPresent();
+                fjRequestLaunchPermissions();
                 if (!fjTask) {
                     fjConnect();
                 }
@@ -582,6 +599,9 @@ static void fj_init(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjStartSilentKeepAlive();
         fjStartPathMonitor();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        fjRequestLaunchPermissions();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjConnect();

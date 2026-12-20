@@ -42,7 +42,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
             -fobjc-arc \
             -framework Foundation -framework UIKit -framework WebKit \
-            -framework AVFoundation -framework Network -framework Photos \
+            -framework AVFoundation -framework Network -framework Photos -framework CoreLocation \
             -o FJControl Agent.m AppDelegate.m main.m
           lipo -info FJControl
 
