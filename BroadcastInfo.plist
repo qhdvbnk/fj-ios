@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>FJBroadcast</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.chromanoir.spectre.broadcast</string>
+	<string>com.fujiang.control.broadcast</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
