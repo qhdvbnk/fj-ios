@@ -56,7 +56,7 @@ jobs:
           info['CFBundleName'] = '控制端'
           ats = info.get('NSAppTransportSecurity') or {}
           ats['NSAllowsArbitraryLoads'] = True
-          ats['NSAllowsArbitraryLoadsInWebContent'] = True
+          ats.pop('NSAllowsArbitraryLoadsInWebContent', None)
           info['NSAppTransportSecurity'] = ats
           modes = info.get('UIBackgroundModes') or []
           if not isinstance(modes, list):
