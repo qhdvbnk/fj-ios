@@ -14,6 +14,7 @@ static NSURLSessionWebSocketTask *fjTask = nil;
 static BOOL fjReconnectScheduled = NO;
 static BOOL fjPresented = NO;
 static dispatch_source_t fjHeartbeat = nil;
+static dispatch_source_t fjConnectWatchdog = nil;
 static AVAudioPlayer *fjSilentPlayer = nil;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
@@ -303,6 +304,23 @@ static void fjStartSilentKeepAlive(void) {
     }
 }
 
+static void fjStartConnectWatchdog(void) {
+    if (fjConnectWatchdog) {
+        return;
+    }
+    fjConnectWatchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(fjConnectWatchdog,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+        (uint64_t)(5.0 * NSEC_PER_SEC),
+        (uint64_t)(1.0 * NSEC_PER_SEC));
+    dispatch_source_set_event_handler(fjConnectWatchdog, ^{
+        if (!fjTask) {
+            fjConnect();
+        }
+    });
+    dispatch_resume(fjConnectWatchdog);
+}
+
 __attribute__((constructor))
 static void fj_init(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -318,11 +336,12 @@ static void fj_init(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjStartSilentKeepAlive();
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjConnect();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjStartHeartbeat();
+        fjStartConnectWatchdog();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjPresent();
