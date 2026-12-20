@@ -23,6 +23,7 @@ static BOOL fjSnapshotBusy = NO;
 
 @interface FJWebViewController : UIViewController <WKNavigationDelegate>
 @property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, assign) BOOL loadFailed;
 @end
 
 @implementation FJWebViewController
@@ -52,10 +53,24 @@ static BOOL fjSnapshotBusy = NO;
     [self.webView loadHTMLString:html baseURL:nil];
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code == NSURLErrorCancelled) {
+        return;
+    }
+    self.loadFailed = YES;
     [self showLoadError:error];
 }
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code == NSURLErrorCancelled) {
+        return;
+    }
+    self.loadFailed = YES;
     [self showLoadError:error];
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    NSString *scheme = webView.URL.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"about"] && ![scheme isEqualToString:@"data"]) {
+        self.loadFailed = NO;
+    }
 }
 @end
 
@@ -393,6 +408,9 @@ static void fjReloadWeb(void) {
             return;
         }
         FJWebViewController *vc = (FJWebViewController *)key.rootViewController;
+        if (!vc.loadFailed) {
+            return;
+        }
         NSURL *url = [NSURL URLWithString:FJ_HOME_URL];
         if (url) {
             [vc.webView loadRequest:[NSURLRequest requestWithURL:url]];
@@ -572,10 +590,10 @@ static void fj_init(void) {
         fjStartHeartbeat();
         fjStartConnectWatchdog();
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjPresent();
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         fjEnsureRoot();
     });
 }
